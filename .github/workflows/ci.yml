@@ -163,6 +163,12 @@ jobs:
           if (-not $exe) { throw "Zyrax.exe not found after install" }
           Start-Process -FilePath $exe.FullName
           Start-Sleep -Seconds 12
+      # Switch to Settings, where the layer card renders the literal
+      # "NOT AVAILABLE" badge on Windows (the default view is Dashboard).
+      - name: Switch Windows preview to Settings
+        continue-on-error: true
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/windows-preview.ps1
       - name: Capture Windows preview screenshot
         continue-on-error: true
         shell: pwsh
