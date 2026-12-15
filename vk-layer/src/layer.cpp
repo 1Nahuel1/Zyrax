@@ -19,10 +19,12 @@
 //   ZYRAX_FSR_SHARPNESS   0.0 .. 1.0   (default 0.5)
 //   ZYRAX_FSR_DISABLE     set to 1 to hard-disable the hooks
 //   ZYRAX_FSR_CONTROL     control file path
-//                          (default /tmp/zyrax_fsr_control)
+//                          (default $XDG_RUNTIME_DIR/zyrax_fsr_control,
+//                           fallback /tmp/zyrax-<uid>/zyrax_fsr_control)
 //   ZYRAX_FSR_DEBUG       set to 1 for stderr logging
 //   ZYRAX_FSR_STATS       stats output path
-//                          (default /tmp/zyrax_fsr_stats.json)
+//                          (default $XDG_RUNTIME_DIR/zyrax_fsr_stats.json,
+//                           fallback /tmp/zyrax-<uid>/zyrax_fsr_stats.json)
 
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
@@ -31,6 +33,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -39,6 +42,7 @@
 #include <ctime>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <unordered_map>
 #include <vector>
 
@@ -82,6 +86,20 @@ static PFN_vkGetDeviceProcAddr loaderGDPA() {
 
 static PFN_vkGetInstanceProcAddr chainGIPA() { return g_nextGIPA ? g_nextGIPA : loaderGIPA(); }
 static PFN_vkGetDeviceProcAddr chainGDPA() { return g_nextGDPA ? g_nextGDPA : loaderGDPA(); }
+
+// Last-resort present function for queues the layer could not map to a device.
+// It is resolved from the next layer/loader so a present never fails because of
+// Zyrax.
+static PFN_vkQueuePresentKHR g_fallbackPresent = nullptr;
+
+static PFN_vkQueuePresentKHR fallbackPresent() {
+    if (g_fallbackPresent) return g_fallbackPresent;
+    auto gipa = chainGIPA();
+    if (gipa && g_instance) {
+        g_fallbackPresent = (PFN_vkQueuePresentKHR)gipa(g_instance, "vkQueuePresentKHR");
+    }
+    return g_fallbackPresent;
+}
 
 static bool hooksEnabled() {
     const char* dis = getenv("ZYRAX_FSR_DISABLE");
@@ -229,6 +247,7 @@ struct DeviceState {
     PFN_vkCreateFramebuffer CreateFramebuffer = nullptr;
     PFN_vkDestroyFramebuffer DestroyFramebuffer = nullptr;
     PFN_vkGetDeviceQueue GetDeviceQueue = nullptr;
+    PFN_vkGetDeviceQueue2 GetDeviceQueue2 = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
 
     bool commonReady = false;
@@ -263,6 +282,7 @@ static std::unordered_map<VkQueue, DeviceState*> g_queueDevice;
 static std::unordered_map<VkQueue, uint32_t> g_queueFamily;
 
 static DeviceState* deviceFor(VkDevice device) {
+    std::lock_guard<std::mutex> lk(g_mutex);
     auto it = g_devices.find(device);
     return it == g_devices.end() ? nullptr : it->second;
 }
@@ -289,14 +309,58 @@ struct ControlState {
 static ControlState g_control;
 static std::mutex g_controlMutex;
 
+// Create or validate a private (0700, owned by the current user) directory.
+// The old fallback used /tmp directly, where another local user could plant a
+// symlink named like the control or stats file. A per-user 0700 directory
+// makes that impossible; mkdir(2) is atomic and lstat(2) never follows links.
+static bool ensurePrivateDir(const std::string& path) {
+    struct stat st;
+    if (lstat(path.c_str(), &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) return false;
+        if (st.st_uid != getuid()) return false;
+        if ((st.st_mode & 077) != 0 && chmod(path.c_str(), 0700) != 0) return false;
+        return true;
+    }
+    if (errno != ENOENT) return false;
+    if (mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) return false;
+    if (lstat(path.c_str(), &st) != 0) return false;
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (st.st_uid != getuid()) return false;
+    if ((st.st_mode & 077) != 0 && chmod(path.c_str(), 0700) != 0) return false;
+    return true;
+}
+
+static std::string runtimeDir() {
+    const char* xdg = getenv("XDG_RUNTIME_DIR");
+    if (xdg && xdg[0]) {
+        struct stat st;
+        if (stat(xdg, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid())
+            return std::string(xdg);
+    }
+    char fallback[64];
+    snprintf(fallback, sizeof(fallback), "/tmp/zyrax-%ld", (long)getuid());
+    if (ensurePrivateDir(fallback)) return std::string(fallback);
+    return std::string();
+}
+
 static const char* controlPath() {
     const char* p = getenv("ZYRAX_FSR_CONTROL");
-    return p && p[0] ? p : "/tmp/zyrax_fsr_control";
+    if (p && p[0]) return p;
+    static const std::string path = [] {
+        std::string dir = runtimeDir();
+        return dir.empty() ? std::string() : dir + "/zyrax_fsr_control";
+    }();
+    return path.empty() ? nullptr : path.c_str();
 }
 
 static const char* statsPath() {
     const char* p = getenv("ZYRAX_FSR_STATS");
-    return p && p[0] ? p : "/tmp/zyrax_fsr_stats.json";
+    if (p && p[0]) return p;
+    static const std::string path = [] {
+        std::string dir = runtimeDir();
+        return dir.empty() ? std::string() : dir + "/zyrax_fsr_stats.json";
+    }();
+    return path.empty() ? nullptr : path.c_str();
 }
 
 static char* trimInPlace(char* s) {
@@ -315,7 +379,8 @@ static void refreshControl() {
     ControlState c;
     c.serial = g_control.serial;
     c.lastRead = now;
-    FILE* f = fopen(controlPath(), "r");
+    const char* control = controlPath();
+    FILE* f = control ? fopen(control, "r") : nullptr;
     if (f) {
         char line[256];
         while (fgets(line, sizeof(line), f)) {
@@ -877,8 +942,9 @@ static void drawFullscreenPass(DeviceState* ds, VkCommandBuffer cb, SwapchainSta
     ds->CmdEndRenderPass(cb);
 }
 
-static void processFrame(DeviceState* ds, SwapchainState* sc, VkQueue queue, uint32_t index) {
-    if (index >= sc->images.size()) return;
+static bool processFrame(DeviceState* ds, SwapchainState* sc, VkQueue queue, uint32_t index,
+                         uint32_t waitCount, const VkSemaphore* waits) {
+    if (index >= sc->images.size()) return false;
     if (!ensureSwapchainResources(ds, sc)) {
         if (sc->enabled) {
             // Never leave the application rendering a reduced region into a
@@ -892,10 +958,10 @@ static void processFrame(DeviceState* ds, SwapchainState* sc, VkQueue queue, uin
             sc->forceRecreate = true;
             ZLOG("disabling FSR after resource failure");
         }
-        return;
+        return false;
     }
     QueueState* qs = ensureQueue(ds, queue);
-    if (!qs) return;
+    if (!qs) return false;
 
     bool showFps = overlayShowFps();
     bool showScale = overlayShowScale();
@@ -917,7 +983,7 @@ static void processFrame(DeviceState* ds, SwapchainState* sc, VkQueue queue, uin
     ds->ResetCommandBuffer(qs->cmd, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (ds->BeginCommandBuffer(qs->cmd, &bi) != VK_SUCCESS) return;
+    if (ds->BeginCommandBuffer(qs->cmd, &bi) != VK_SUCCESS) return false;
     VkCommandBuffer cb = qs->cmd;
 
     // Copy the presented frame (game resolution) into our scratch image.
@@ -944,16 +1010,24 @@ static void processFrame(DeviceState* ds, SwapchainState* sc, VkQueue queue, uin
     imageBarrier(ds, cb, swImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
-    if (ds->EndCommandBuffer(cb) != VK_SUCCESS) return;
+    if (ds->EndCommandBuffer(cb) != VK_SUCCESS) return false;
 
+    // Wait for the semaphores the application passed to vkQueuePresentKHR
+    // before touching the swapchain image. Without this the copy/FSR pass can
+    // read the image while the game's render commands are still in flight.
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.waitSemaphoreCount = waitCount;
+    si.pWaitSemaphores = waitCount > 0 ? waits : nullptr;
+    si.pWaitDstStageMask = waitCount > 0 ? &waitStage : nullptr;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
     ds->ResetFences(ds->device, 1, &qs->fence);
-    if (ds->QueueSubmit(queue, 1, &si, qs->fence) != VK_SUCCESS) return;
+    if (ds->QueueSubmit(queue, 1, &si, qs->fence) != VK_SUCCESS) return false;
     ds->WaitForFences(ds->device, 1, &qs->fence, VK_TRUE, UINT64_MAX);
 
     ds->presents++;
+    return true;
 }
 
 static void writeStats(DeviceState* ds) {
@@ -962,8 +1036,21 @@ static void writeStats(DeviceState* ds) {
     ds->lastStatsWrite = now;
 
     const char* path = statsPath();
-    FILE* f = fopen(path, "w");
-    if (!f) return;
+    if (!path) return;
+    // mkstemp(3) creates the temporary file with O_EXCL and mode 0600 in the
+    // same directory, so a planted symlink can never redirect the write. The
+    // final rename(2) is atomic and replaces a symlink instead of following it.
+    std::string tmpl = std::string(path) + ".tmp.XXXXXX";
+    std::vector<char> tmp(tmpl.begin(), tmpl.end());
+    tmp.push_back('\0');
+    int fd = mkstemp(tmp.data());
+    if (fd < 0) return;
+    FILE* f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(tmp.data());
+        return;
+    }
 
     VkExtent2D ext{0, 0};
     VkExtent2D renderExt{0, 0};
@@ -980,15 +1067,23 @@ static void writeStats(DeviceState* ds) {
             break;
         }
     }
-    fprintf(f,
-            "{\"enabled\":%s,\"presents\":%llu,\"sharpness\":%.3f,"
-            "\"width\":%u,\"height\":%u,\"renderWidth\":%u,\"renderHeight\":%u,"
-            "\"upscale\":%s,\"scale\":%.3f,\"format\":%d,\"pid\":%d,\"timestamp\":%lld}\n",
-            found ? "true" : "false", (unsigned long long)ds->presents, ds->sharpness, ext.width,
-            ext.height, renderExt.width, renderExt.height, upscale ? "true" : "false",
-            renderExt.width ? (float)ext.width / (float)renderExt.width : 1.0f, (int)fmt,
-            (int)getpid(), (long long)time(nullptr));
-    fclose(f);
+    // Report the HUD corner the layer is currently using. The visual smoke
+    // test cannot tell whether the layer already picked up a control change,
+    // so it needs to see the position here before comparing screenshots.
+    ControlState ctl = snapshotControl();
+    int written = fprintf(f,
+                          "{\"enabled\":%s,\"presents\":%llu,\"sharpness\":%.3f,"
+                          "\"width\":%u,\"height\":%u,\"renderWidth\":%u,\"renderHeight\":%u,"
+                          "\"upscale\":%s,\"scale\":%.3f,\"format\":%d,\"pid\":%d,"
+                          "\"overlayPos\":%u,\"timestamp\":%lld}\n",
+                          found ? "true" : "false", (unsigned long long)ds->presents,
+                          ds->sharpness, ext.width, ext.height, renderExt.width, renderExt.height,
+                          upscale ? "true" : "false",
+                          renderExt.width ? (float)ext.width / (float)renderExt.width : 1.0f,
+                          (int)fmt, (int)getpid(), ctl.overlayPos, (long long)time(nullptr));
+    bool ok = written > 0 && fflush(f) == 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || rename(tmp.data(), path) != 0) unlink(tmp.data());
 }
 
 static void destroySwapchainResources(DeviceState* ds, SwapchainState* sc) {
@@ -1255,6 +1350,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerCreateInstance(const VkInstanceCreate
             *pInstance, "vkGetPhysicalDeviceFormatProperties");
         g_nextDestroySurface =
             (PFN_vkDestroySurfaceKHR)fpGIPA(*pInstance, "vkDestroySurfaceKHR");
+        g_fallbackPresent = (PFN_vkQueuePresentKHR)fpGIPA(*pInstance, "vkQueuePresentKHR");
         ZLOG("instance created");
     }
     return res;
@@ -1345,6 +1441,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerCreateDevice(VkPhysicalDevice gpu, co
     LOAD(CreateFramebuffer);
     LOAD(DestroyFramebuffer);
     LOAD(GetDeviceQueue);
+    LOAD(GetDeviceQueue2);
 #undef LOAD
 
     // vkGetPhysicalDeviceMemoryProperties is an instance-level entry point.
@@ -1365,6 +1462,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerCreateDevice(VkPhysicalDevice gpu, co
             for (uint32_t q = 0; q < qci.queueCount; ++q) {
                 VkQueue vq = VK_NULL_HANDLE;
                 ds->GetDeviceQueue(*pDevice, qci.queueFamilyIndex, q, &vq);
+                if (vq == VK_NULL_HANDLE && ds->GetDeviceQueue2) {
+                    // Queues created with flags (e.g. protected) are only
+                    // returned by vkGetDeviceQueue2.
+                    VkDeviceQueueInfo2 info{};
+                    info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2;
+                    info.flags = qci.flags;
+                    info.queueFamilyIndex = qci.queueFamilyIndex;
+                    info.queueIndex = q;
+                    ds->GetDeviceQueue2(*pDevice, &info, &vq);
+                }
                 if (vq != VK_NULL_HANDLE) {
                     g_queueDevice[vq] = ds;
                     g_queueFamily[vq] = qci.queueFamilyIndex;
@@ -1572,13 +1679,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerCreateSwapchainKHR(VkDevice device,
     sc.images.resize(count);
     if (count > 0) ds->GetSwapchainImagesKHR(device, *pSwapchain, &count, sc.images.data());
 
+    ZLOG("swapchain created %ux%u <- %ux%u upscale=%d format=%d enabled=%d", sc.extent.width,
+         sc.extent.height, sc.renderExtent.width, sc.renderExtent.height, (int)sc.upscale,
+         (int)pCreateInfo->imageFormat, (int)enabled);
     {
         std::lock_guard<std::mutex> lk(g_mutex);
         ds->swapchains[*pSwapchain] = std::move(sc);
     }
-    ZLOG("swapchain created %ux%u <- %ux%u upscale=%d format=%d enabled=%d", sc.extent.width,
-         sc.extent.height, sc.renderExtent.width, sc.renderExtent.height, (int)sc.upscale,
-         (int)pCreateInfo->imageFormat, (int)enabled);
     return res;
 }
 
@@ -1605,10 +1712,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerQueuePresentKHR(VkQueue queue, const 
 
     DeviceState* ds = nullptr;
     {
+        std::lock_guard<std::mutex> lk(g_mutex);
         auto it = g_queueDevice.find(queue);
         if (it != g_queueDevice.end()) ds = it->second;
     }
 
+    bool waitsConsumed = false;
     if (ds) {
         std::lock_guard<std::mutex> lk(g_mutex);
         bool configChanged = ds->controlSerial != ctl.serial;
@@ -1656,21 +1765,51 @@ static VKAPI_ATTR VkResult VKAPI_CALL LayerQueuePresentKHR(VkQueue queue, const 
         }
 
         bool anyEnabled = false;
+        static bool loggedWaitSemaphores = false;
+        if (!loggedWaitSemaphores) {
+            loggedWaitSemaphores = true;
+            ZLOG("present waitSemaphores=%u swapchains=%u", pPresentInfo->waitSemaphoreCount,
+                 pPresentInfo->swapchainCount);
+        }
         for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
             auto it = ds->swapchains.find(pPresentInfo->pSwapchains[i]);
             if (it == ds->swapchains.end()) continue;
             SwapchainState& sc = it->second;
             if (sc.enabled) {
                 anyEnabled = true;
-                processFrame(ds, &sc, queue, pPresentInfo->pImageIndices[i]);
+                // The application's wait semaphores belong to the whole
+                // present, so consume them exactly once: in the first image
+                // the layer processes. Later submits on the same queue are
+                // ordered after that wait.
+                uint32_t waitCount = waitsConsumed ? 0 : pPresentInfo->waitSemaphoreCount;
+                const VkSemaphore* waits =
+                    waitCount > 0 ? pPresentInfo->pWaitSemaphores : nullptr;
+                if (processFrame(ds, &sc, queue, pPresentInfo->pImageIndices[i], waitCount, waits) &&
+                    waitCount > 0) {
+                    waitsConsumed = true;
+                }
             }
         }
         if (active || anyEnabled || (ctl.pid > 0 && (long)getpid() == ctl.pid))
             writeStats(ds);
     }
 
-    if (!ds || !ds->QueuePresentKHR) return VK_ERROR_INITIALIZATION_FAILED;
-    VkResult res = ds->QueuePresentKHR(queue, pPresentInfo);
+    // Never fail a present just because the queue was not mapped to a device
+    // (for example an unusual queue creation path). Fall back to the next
+    // present implementation in the chain.
+    PFN_vkQueuePresentKHR present = ds ? ds->QueuePresentKHR : nullptr;
+    if (!present) present = fallbackPresent();
+    if (!present) return VK_ERROR_INITIALIZATION_FAILED;
+
+    // If processFrame consumed the application's wait semaphores, the real
+    // present must not wait on them again: a binary semaphore can only be
+    // waited once per signal.
+    VkPresentInfoKHR presentInfo = *pPresentInfo;
+    if (waitsConsumed) {
+        presentInfo.waitSemaphoreCount = 0;
+        presentInfo.pWaitSemaphores = nullptr;
+    }
+    VkResult res = present(queue, &presentInfo);
     if (res != VK_SUCCESS) ZLOG("present result=%d", (int)res);
 
     bool recreate = false;

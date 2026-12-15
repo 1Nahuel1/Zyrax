@@ -7,6 +7,7 @@ mod profiles;
 mod runtime;
 
 use runtime::RuntimeState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -14,7 +15,14 @@ pub fn run() {
         .with_max_level(tracing::Level::INFO)
         .init();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -22,7 +30,11 @@ pub fn run() {
                 .build(),
         )
         .manage(RuntimeState::default())
+        .manage(processes::ProcessSampler::default())
         .setup(|app| {
+            // Clear a control file left behind by a previous crash so no stale
+            // PID keeps receiving FSR before the user attaches again.
+            runtime::reset_control();
             hotkeys::register_from_profiles(app.handle());
             Ok(())
         })
@@ -44,6 +56,12 @@ pub fn run() {
             runtime::detach_from_game,
             runtime::set_overlay_enabled,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            runtime::shutdown(app_handle);
+        }
+    });
 }

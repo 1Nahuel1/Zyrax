@@ -1,4 +1,4 @@
-export type HookState = "idle" | "active" | "hooked" | "failed" | "error";
+export type HookState = "idle" | "attaching" | "active" | "failed";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface RunningProcess {
@@ -62,6 +62,7 @@ export interface LayerStats {
 }
 
 export interface LayerStatus {
+  supported: boolean;
   installed: boolean;
   installedForGames: boolean;
   managedInstall: boolean;
@@ -107,6 +108,8 @@ export interface RuntimeStatus {
 
 export const api = {
   listProcesses: () => invoke<RunningProcess[]>("list_processes"),
+  getProcessStats: (pid: number) =>
+    invoke<RunningProcess | null>("get_process_stats", { pid }),
   scanGames: () => invoke<DetectedGame[]>("scan_games"),
   detectGpu: () => invoke<GpuInfo[]>("detect_gpu"),
   getProfiles: () => invoke<AppData>("get_profiles"),

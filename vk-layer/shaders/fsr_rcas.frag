@@ -80,10 +80,15 @@ void main() {
         vec2 size = vec2(float(pc.ui2.x), float(pc.ui2.y));
         float margin = 12.0;
         int pos = int((flags >> 2u) & 3u);
-        vec2 origin = vec2(margin, margin);
-        if (pos == 1) origin = vec2(margin, size.y - textH - margin);
-        else if (pos == 2) origin = vec2(size.x - textW - margin, margin);
-        else if (pos == 3) origin = vec2(size.x - textW - margin, size.y - textH - margin);
+        // gl_FragCoord.y grows downward (Vulkan framebuffer origin is the
+        // upper-left), so `margin` is the top edge and `size.y - textH -
+        // margin` is the bottom edge. Must match the mapping in
+        // write_layer_control: 0=bottom-left, 1=top-left, 2=bottom-right,
+        // 3=top-right.
+        vec2 origin = vec2(margin, size.y - textH - margin);
+        if (pos == 1) origin = vec2(margin, margin);
+        else if (pos == 2) origin = vec2(size.x - textW - margin, size.y - textH - margin);
+        else if (pos == 3) origin = vec2(size.x - textW - margin, margin);
 
         vec2 q = gl_FragCoord.xy - origin;
         if (q.x >= 0.0 && q.y >= 0.0) {

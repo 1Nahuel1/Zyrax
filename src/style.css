@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+/* Local JetBrains Mono (variable, SIL OFL 1.1). See public/fonts/OFL.txt. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme {
   --color-cyber-bg: #0a0a0f;
   --color-cyber-panel: #11111a;

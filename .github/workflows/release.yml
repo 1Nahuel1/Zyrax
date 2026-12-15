@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - platform: ubuntu-24.04
-            args: --bundles deb,appimage
+            args: --bundles deb,appimage --config src-tauri/tauri.linux32.conf.json
           - platform: windows-latest
             args: --bundles nsis
     runs-on: ${{ matrix.platform }}
@@ -34,7 +34,8 @@ jobs:
           sudo apt-get install -y \
             build-essential curl file libssl-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            libvulkan-dev glslang-tools spirv-tools xxd libfuse2
+            libvulkan-dev glslang-tools spirv-tools xxd libfuse2 \
+            g++-multilib
       - run: bun install --frozen-lockfile
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -42,7 +43,17 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Zyrax ${{ github.ref_name }}
-          releaseBody: See the assets below to download this version.
+          releaseBody: |
+            Zyrax ${{ github.ref_name }}
+
+            **Linux:** full app with the Vulkan FSR 1.0 layer (deb / AppImage).
+
+            **Windows:** UI preview only. The DXGI hook, DLSS and frame
+            generation are not implemented, so attaching and upscaling are
+            unavailable on Windows.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+      - name: Verify Linux package
+        if: runner.os == 'Linux'
+        run: bun run verify:deb
