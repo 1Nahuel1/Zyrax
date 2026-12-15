@@ -51,6 +51,16 @@ case "$wsi" in
     ;;
 esac
 
+# Older vkcube builds (for example Ubuntu 24.04's vulkan-tools) do not accept
+# --wsi and default to XCB under X11. Only pass it when the binary knows it.
+# `vkcube --help` exits non-zero, so capture its output instead of piping it
+# (the script runs with pipefail).
+vkcube_help="$(vkcube --help 2>&1 || true)"
+vkcube_wsi_args=()
+if [[ "$vkcube_help" == *"--wsi"* ]]; then
+  vkcube_wsi_args=(--wsi "$wsi")
+fi
+
 work="$(mktemp -d "${TMPDIR:-/tmp}/zyrax-smoke.XXXXXX")"
 vkcube_pid=""
 
@@ -108,7 +118,7 @@ VK_INSTANCE_LAYERS=VK_LAYER_ZYRAX_fsr_smoke \
 ZYRAX_FSR_STATS="$stats" \
 ZYRAX_FSR_CONTROL="$control" \
 ZYRAX_FSR_DEBUG=1 \
-vkcube --wsi "$wsi" --width 640 --height 480 --c 3000 > "$work/vkcube.log" 2>&1 &
+vkcube "${vkcube_wsi_args[@]}" --width 640 --height 480 --c 3000 > "$work/vkcube.log" 2>&1 &
 vkcube_pid=$!
 
 # vkcube needs a moment to create its swapchain before we can attach.
@@ -210,7 +220,7 @@ shutdown_status=0
 VK_LOADER_LAYERS_DISABLE=VK_LAYER_ZYRAX_fsr \
 VK_LAYER_PATH="$work" \
 VK_INSTANCE_LAYERS=VK_LAYER_ZYRAX_fsr_smoke \
-timeout 60 vkcube --wsi "$wsi" --width 320 --height 240 --c 30 \
+timeout 60 vkcube "${vkcube_wsi_args[@]}" --width 320 --height 240 --c 30 \
   > "$work/shutdown.log" 2>&1 || shutdown_status=$?
 if [[ "$shutdown_status" -ne 0 ]]; then
   echo "FAIL: vkcube did not exit cleanly (status $shutdown_status)"
