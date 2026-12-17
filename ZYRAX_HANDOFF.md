@@ -11,7 +11,7 @@
 - No simular features. Si algo no está implementado, decirlo y deshabilitarlo en
   la UI.
 
-## Estado actual (fin de Fase 8 + lotes §39–§45)
+## Estado actual (fin de Fase 8 + lotes §39–§46)
 
 - HEAD: `d6ada98 ci: configurar GitHub Actions para compilar paquetes nativos
   automáticamente` (sin commits nuevos; todo quedó en el working tree).
@@ -1076,6 +1076,38 @@ ZYRAX_FSR_ENABLE=1 ZYRAX_FSR_DEBUG=1 timeout 7 vkcube
   `bun run layer:smoke` y `git diff --check` OK; CI verde en los runs
   `49456212572` y `50097820642`.
 
+### 46. Capa 32-bit validada con un juego comercial 32-bit — hecho
+
+- **Juego:** Half-Life (Steam, `hl_linux` ELF 32-bit nativo), lanzado vía
+  Steam/Flatpak. Half-Life usa OpenGL, así que se forzó Vulkan con Mesa Zink
+  32-bit (`MESA_LOADER_DRIVER_OVERRIDE=zink`) sobre RADV (RX 6700 XT).
+- **Carga de la capa:** dentro del sandbox de Flatpak Steam `~` es el home de
+  la app (`~/.var/app/com.valvesoftware.Steam`) y el runtime fija
+  `VK_IMPLICIT_LAYER_PATH`, por lo que la capa host no se ve. Para la prueba
+  (temporal, `hl.sh` respaldado y restaurado) se copió `libzyrax_fsr32.so` +
+  manifest al home del Flatpak y se sobrescribió `VK_IMPLICIT_LAYER_PATH` con
+  esa carpeta + la del runtime. El loader la cargó (`Insert instance layer
+  VK_LAYER_ZYRAX_fsr32`) y el juego la mapeó (`libzyrax_fsr32.so`).
+- **PID namespace:** el juego dentro de pressure-vessel tiene otro PID (host
+  `26952` → sandbox `3153`, visto en `NSpid`). El control file con el PID del
+  sandbox activó la capa.
+- **Resultados reales** (stats del layer en `~/.var/app/.../zyrax-hl/stats.json`):
+  - attach: `enabled=true, presents=22, 1280x720 <- 853x480, upscale=true,
+    scale=1.501, sharpness=0.6, pid=3153`.
+  - cambio en vivo: `scale=2.0/sharpness=0.1` → `presents=3291,
+    1280x720 <- 640x360, upscale=true`.
+  - detach: `enabled=false, upscale=false`, el juego sigue vivo.
+- **Limitación detectada (Flatpak Steam):** el app no maneja Flatpak Steam; con
+  Steam nativo (no Flatpak) no hay problema. En Flatpak hacen falta (1) exponer
+  la capa en su home con `VK_IMPLICIT_LAYER_PATH` y (2) que el control file use
+  el PID del namespace (o que la capa compare contra `NSpid`). Documentado en
+  README.
+- **Limpieza:** `hl.sh` y `valve/config.cfg` restaurados desde backup, juego
+  cerrado, `~/.var/app/com.valvesoftware.Steam/zyrax-hl` y temporales borrados.
+- **Firma del instalador:** sigue bloqueada hasta contar con un certificado de
+  code-signing real (no hay secretos en GitHub ni certificado en la máquina);
+  no se puede firmar de forma válida para SmartScreen sin uno.
+
 ---
 
 ## Orden de trabajo y verificación
@@ -1172,8 +1204,12 @@ juegos ahora compara componentes de ruta, clasifica Proton por prefix, filtra
 los helpers del prefix y descarta los hilos (TIDs) que `sysinfo` lista como
 procesos. La capa ahora también se compila e instala en 32-bit
 cuando hay `g++-multilib`; está validada end-to-end con un presenter Vulkan
-32-bit (upscale real y teardown limpio), aunque todavía no con un juego
-comercial 32-bit. El `.deb` de release se generó y se verificó que incluye las
+32-bit (upscale real y teardown limpio) y además con un juego comercial 32-bit
+real (Half-Life 32-bit nativo, OpenGL→Vulkan vía Zink en RADV: attach
+`1280x720 <- 853x480`, cambio en vivo a scale 2.0 `1280x720 <- 640x360` y
+detach, §46). Flatpak Steam aísla la capa host y usa otro PID namespace; eso
+está documentado como limitación (no afecta a Steam nativo). El `.deb` de
+release se generó y se verificó que incluye las
 dos arquitecturas; ahora `bun run verify:deb` lo chequea automáticamente en el
 CI y en el release. El frontend ahora tiene lint con Biome (`bun run lint`),
 integrado en `bun run check` y en el CI. El smoke test ahora también prueba
@@ -1198,9 +1234,11 @@ decía "attached" sin upscale ni stats). Ahora `scan_games`, `list_processes` y
 punta con `vkcube` (control file con el PID real y stats de upscale reales).
 El instalador NSIS real se generó localmente por cross-build (§44) y además lo
 genera, instala y ejecuta el CI en `windows-latest` (§45). La confirmación
-visual de "NOT AVAILABLE" ya está hecha en Windows real vía CI. Lo único
+visual de "NOT AVAILABLE" ya está hecha en Windows real vía CI. La capa 32-bit
+quedó validada con un juego comercial 32-bit (§46). Lo único
 opcional pendiente es firmar el instalador si se distribuye (configurar
-`sign_command` con un certificado).
+`sign_command` con un certificado de code-signing real; no hay certificado ni
+secretos disponibles en la máquina/GitHub).
 El PAT clásico (`ghp_`) que estaba en `.git/config` ya fue revocado con la API
 de revocación de credenciales (`POST /credentials/revoke`, HTTP 202) y
 verificado: el token devuelve 401. Ya no está en el repo local, el remoto no lo
@@ -1209,7 +1247,9 @@ tiene, `~/.git-credentials` está vacío y git autentica con el helper de `gh`
 Las ramas cfg no-Linux ya pasan `cargo check` y `cargo clippy -D warnings` para
 `x86_64-pc-windows-gnu`. El NSIS real se generó por cross-build (§44) y el CI
 de Windows lo genera, instala y captura la UI con "NOT AVAILABLE" (§45). El job
-`layer-smoke` es obligatorio y verde. Queda opcional firmar el instalador.
+`layer-smoke` es obligatorio y verde. La capa 32-bit se validó con Half-Life
+como juego comercial 32-bit (§46). Queda opcional firmar el instalador si hay
+certificado.
 La capa instalada en ~/.local/share/vulkan/implicit_layer.d/ ya se actualizó a
 los binarios nuevos y se verificó en 64-bit y 32-bit con la copia instalada
 (upscale real). Si reconstruís la capa, reinstalala desde la app. No toques

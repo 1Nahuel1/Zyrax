@@ -179,7 +179,15 @@ including live attach, scale/sharpness changes, HUD toggle and detach.
 The 32-bit library is validated both at the loader-ABI level and end-to-end by
 `layer:smoke`, which builds a tiny 32-bit X11 presenter, attaches to it and
 checks that the upscale engages (`939x1016 <- 626x677`) and that it shuts down
-cleanly. It has not been exercised with a real 32-bit game yet.
+cleanly. It was also validated with a real commercial 32-bit game: Half-Life
+(native 32-bit `hl_linux`, OpenGL forced through 32-bit Mesa Zink on RADV),
+with attach (`1280x720 <- 853x480`, scale 1.5), live change to scale 2.0
+(`1280x720 <- 640x360`) and detach to passthrough.
+Flatpak Steam note: its sandbox hides the host implicit-layer directory and
+uses a separate PID namespace, so the layer must be made visible inside the
+Flatpak home (`VK_IMPLICIT_LAYER_PATH`) and the control file must carry the
+sandbox PID (the outermost PID in `/proc/<pid>/status` `NSpid` still matches the
+host PID the app sees). Native (non-Flatpak) Steam does not have these issues.
 DXVK games should work but have not been exhaustively tested.
 
 ## Getting started
