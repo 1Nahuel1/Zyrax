@@ -1104,9 +1104,38 @@ ZYRAX_FSR_ENABLE=1 ZYRAX_FSR_DEBUG=1 timeout 7 vkcube
   README.
 - **Limpieza:** `hl.sh` y `valve/config.cfg` restaurados desde backup, juego
   cerrado, `~/.var/app/com.valvesoftware.Steam/zyrax-hl` y temporales borrados.
-- **Firma del instalador:** sigue bloqueada hasta contar con un certificado de
+- **Firma del instalador:** bloqueada hasta contar con un certificado de
   code-signing real (no hay secretos en GitHub ni certificado en la máquina);
-  no se puede firmar de forma válida para SmartScreen sin uno.
+  no se puede firmar de forma válida para SmartScreen sin uno. Se eligió el
+  camino gratuito de SignPath Foundation para el repo MIT público; la solicitud
+  en `signpath.org/apply` la tiene que hacer el titular (login GitHub, MFA,
+  términos y GitHub App). Preparado en el repo: sección **Code signing policy**
+  en README y en el cuerpo del release, con texto requerido, roles y privacidad
+  (§47). Pendientes del lado del usuario: publicar un release (los `v1.0.0` a
+  `v1.0.2` están en draft), aplicar a SignPath Foundation, crear proyecto y
+  configs, aprobar y pasar los slugs/token.
+
+### 47. Preparación de SignPath Foundation (política de code signing) — hecho lo del repo
+
+- **Investigado:** SignPath Foundation no tiene API de postulación; el formulario
+  está embebido en `signpath.org/apply` y requiere iniciar sesión con GitHub,
+  aceptar términos/código de conducta, MFA y aprobación manual. No lo puede
+  hacer un agente sin las credenciales del titular.
+- **Condiciones verificadas:** licencia MIT y repo público cumplen; el repo
+  tiene 0 estrellas/0 forks y los 3 releases existentes están en draft, así que
+  conviene publicar un release antes de aplicar (SignPath exige que el proyecto
+  ya esté publicado en la forma a firmar).
+- **Agregado en el repo:** sección `## Code signing policy` en README con el
+  texto exigido ("Free code signing provided by SignPath.io, certificate by
+  SignPath Foundation"), roles (1Nahuel1 como committer/reviewer/approver) y
+  política de privacidad, y referencia en el cuerpo del release de
+  `.github/workflows/release.yml`. Los paquetes siguen sin firmar hasta la
+  aprobación.
+- **Plan de integración:** cuando SignPath asigne organización/proyecto/slugs y
+  el token, firmar el `.exe` de la app y el instalador NSIS en dos pasos
+  (SignPath no deep-signa NSIS): `tauri build --no-bundle` → firmar exe →
+  reemplazar exe → `tauri bundle --bundles nsis` → firmar instalador → verificar
+  `Get-AuthenticodeSignature` y publicar.
 
 ---
 

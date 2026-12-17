@@ -271,9 +271,26 @@ verifies it contains the 64-bit and 32-bit layers, and compile-checks Windows.
 with Linux and Windows installers. The Windows installer is a UI preview (no
 attach/upscaling); see **Windows build (UI preview)** above.
 
-Packages are currently unsigned. To sign them, provide the platform certificate
-secrets to the release workflow (Windows code-signing certificate / Linux GPG
-key) or configure Tauri's signing options; no certificate is committed here.
+Packages are currently unsigned. SignPath Foundation signing for the Windows
+build is being set up (see **Code signing policy** above); Linux signing would
+need a separate certificate or GPG key. No certificate or private key is
+committed to this repository.
+
+## Code signing policy
+
+Windows builds (the app executable and the NSIS installer) are code-signed
+through [SignPath.io](https://about.signpath.io) using a certificate issued by
+[SignPath Foundation](https://signpath.org): **free code signing provided by
+SignPath.io, certificate by SignPath Foundation**.
+
+- **Committers and reviewers / approvers:** [1Nahuel1](https://github.com/1Nahuel1)
+  (repository owner and sole maintainer).
+- **Privacy policy:** this program will not transfer any information to other
+  networked systems unless specifically requested by the user or the person
+  installing or operating it. The layer management runs locally; the only
+  external link opens in the system browser when the user asks for it.
+- Only artifacts built by this repository's GitHub Actions workflows are
+  submitted for signing.
 
 ## Contributing
 

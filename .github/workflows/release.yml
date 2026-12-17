@@ -51,6 +51,9 @@ jobs:
             **Windows:** UI preview only. The DXGI hook, DLSS and frame
             generation are not implemented, so attaching and upscaling are
             unavailable on Windows.
+
+            **Code signing policy:** [code signing policy](https://github.com/1Nahuel1/Zyrax#code-signing-policy)
+            — free code signing provided by SignPath.io, certificate by SignPath Foundation.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
