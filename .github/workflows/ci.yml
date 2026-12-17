@@ -86,12 +86,9 @@ jobs:
         run: bun run verify:deb
 
   layer-smoke:
-    name: Layer smoke test (advisory)
+    name: Layer smoke test
     runs-on: ubuntu-24.04
     needs: checks
-    # Keep this advisory until it has run green on GitHub's runner. Once it
-    # does, remove continue-on-error to make it a required gate.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

@@ -11,22 +11,23 @@
 - No simular features. Si algo no está implementado, decirlo y deshabilitarlo en
   la UI.
 
-## Estado actual (fin de Fase 8 + lotes §39, §40, §41, §42, §43 y §44)
+## Estado actual (fin de Fase 8 + lotes §39–§45)
 
 - HEAD: `d6ada98 ci: configurar GitHub Actions para compilar paquetes nativos
   automáticamente` (sin commits nuevos; todo quedó en el working tree).
 - `git status --short` es la lista canónica de archivos modificados/nuevos.
 - `bun run layer:build`: OK (64-bit + 32-bit).
 - `bun run build`: OK.
-- `bun test`: OK (32 tests).
-- `cargo test --manifest-path src-tauri/Cargo.toml`: OK (35 tests).
+- `bun test`: OK (41 tests).
+- `cargo test --manifest-path src-tauri/Cargo.toml`: OK (36 tests).
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`: OK.
 - `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`: OK.
-- `bun run layer:smoke`: OK (attach, cambio en vivo, detach, re-attach,
+- `bun run layer:smoke`: OK (adjunto, cambio en vivo, detach, re-attach,
   teardown, ABI 64/32, upscale 32-bit y HUD en las 4 esquinas).
 - CI: jobs `checks` (lint, typecheck, bun test, fmt, clippy, cargo test),
-  `build-linux`, `build-windows` (compile check) y `layer-smoke` (advisory,
-  Xvfb + lavapipe; quitar `continue-on-error` cuando pase verde en el runner).
+  `build-linux`, `build-windows` (clippy + NSIS nativo + captura de la UI) y
+  `layer-smoke` (obligatorio, Xvfb + lavapipe). Los últimos runs
+  `49456212572` y `50097820642` quedaron verdes; ver §45.
 - **Seguridad:** el PAT clásico (`ghp_`, scopes `repo, workflow`) que estaba en
   `.git/config` fue revocado el 14-dic-2026 con `POST /credentials/revoke`
   (HTTP 202) y verificado: el token ya devuelve 401. El remoto `origin` no
@@ -558,11 +559,13 @@ ZYRAX_FSR_ENABLE=1 ZYRAX_FSR_DEBUG=1 timeout 7 vkcube
 - Verificado localmente con RADV: 3 corridas seguidas y 2 más tras quitar el
   log de diagnóstico, siempre `ok: 52-53 presents, 939x1016 <- 626x677`.
 - **Cableado al CI** como job `layer-smoke` (Ubuntu 24.04): instala
-  `vulkan-tools`, `mesa-vulkan-drivers` y `xvfb`, fuerza lavapipe con
-  `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` y corre `xvfb-run -a bun run layer:smoke`.
-  Arranca como **advisory** (`continue-on-error: true`) porque lavapipe/Xvfb no
-  se pudo probar en esta máquina; cuando pase verde en GitHub, quitar esa línea
-  para volverlo obligatorio.
+  `vulkan-tools`, `mesa-vulkan-drivers` y `xvfb` y corre
+  `xvfb-run -a bun run layer:smoke`. El ICD de lavapipe se resuelve en el paso
+  `Select lavapipe Vulkan driver` (`lvp_icd*.json`): en Ubuntu 24.04 el archivo
+  es `lvp_icd.json` (sin sufijo de arquitectura), no `lvp_icd.x86_64.json`; con
+  la ruta equivocada el loader no encuentra driver y `vkcube` falla antes de
+  adjuntar. Verificado end-to-end en Docker `ubuntu:24.04` y en el runner de
+  GitHub; el job ya no es advisory (§45).
 
 ### 23. Detección de juegos más precisa — hecho
 
@@ -1037,6 +1040,42 @@ ZYRAX_FSR_ENABLE=1 ZYRAX_FSR_DEBUG=1 timeout 7 vkcube
   string está en el frontend empaquetado y el backend Windows devuelve
   `supported=false`, pero la ventana no se puede ver sin WebView2.
 
+### 45. CI en Windows real + `layer-smoke` obligatorio — hecho
+
+- **Commit/push:** todo lo pendiente (28 archivos, §39–§44) se commiteó en
+  `c6b641e` y se pusheó a `origin/main` (repo público).
+- **Windows en CI (`build-windows`):** el job ahora corre
+  `bunx tauri build --bundles nsis` en `windows-latest`, sube el artefacto
+  `zyrax-windows-nsis`, instala el NSIS en silencio (`/S`), lo lanza y captura
+  una screenshot real de la pantalla (`windows-preview.png`). El script
+  `scripts/windows-preview.ps1` cambia a la vista **Settings**, donde está la
+  card del layer.
+- **Confirmación visual:** la captura real de Windows muestra
+  `VULKAN FSR LAYER — NOT AVAILABLE` y el texto
+  `Windows DXGI is not implemented` (además del banner de plataforma). Antes se
+  había capturado el Dashboard y confirmado que la app corre en Windows real con
+  los toggles nuevos.
+- **Artefactos oficiales:** run `49456212572` (commit `745b3f2`), instalador
+  `Zyrax_0.1.0_x64-setup.exe` 1.802.935 bytes, SHA-256
+  `701c1647fb359cd6de3badb5a291e6ea91379572896c0fd806e94f6cd2304ab3`
+  (`windows-latest`, sin firmar porque no hay `sign_command`).
+- **`layer-smoke` (advisory → obligatorio):** fallaba en el runner porque
+  `VK_DRIVER_FILES` apuntaba a `/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`,
+  que en Ubuntu 24.04 no existe (el archivo es `lvp_icd.json`). Reproducido en
+  Docker `ubuntu:24.04`: sin capa, `vkcube` ya fallaba con
+  `vkEnumerateInstanceExtensionProperties failed to find the VK_KHR_surface`.
+  Arreglado en `.github/workflows/ci.yml` resolviendo `lvp_icd*.json` en
+  `$GITHUB_ENV`; en el run `50097820642` el job pasó verde (incluye upscale
+  real, cambio en vivo, detach/re-attach, teardown y ABI 64/32; el presenter
+  32-bit end-to-end se saltea en el runner porque faltan `libX11`/`libvulkan`
+  i386, pero la capa 32-bit ya está validada localmente con `smoke-test.sh`).
+  Se quitó `continue-on-error` y se renombró a `Layer smoke test`.
+- **Verificado localmente:** `bun run lint` (27 archivos), `bun run typecheck`,
+  `bun test` (41), `cargo test` (36), `cargo fmt --check`,
+  `cargo clippy -D warnings`, `bun run build`, `bun run layer:build`,
+  `bun run layer:smoke` y `git diff --check` OK; CI verde en los runs
+  `49456212572` y `50097820642`.
+
 ---
 
 ## Orden de trabajo y verificación
@@ -1103,12 +1142,13 @@ smoke test de la capa, detección de juegos más precisa, capa 32-bit, lint de
 frontend con Biome y smoke test de ciclo completo (cambio en vivo, detach,
 re-attach y teardown limpio) completos y verificados (incluido el `.deb` con
 ambas arquitecturas). La capa 32-bit quedó además validada end-to-end con un
-presenter Vulkan 32-bit (`ok: 32-bit upscale engaged`). El smoke test quedó además cableado al CI como job advisory
-(`layer-smoke` con Xvfb + lavapipe):
+presenter Vulkan 32-bit (`ok: 32-bit upscale engaged`). El smoke test quedó
+cableado al CI en `layer-smoke` (Xvfb + lavapipe) y ya es **obligatorio**:
 `lint`, `layer:build`, `build`, `bun test` (41), `cargo test` (36),
 `clippy -D warnings` y `fmt --check` OK, `vkcube` real (build aislado) con
 upscale, attach en caliente, detach y re-attach por control file, y
-`cargo check`/`clippy` para Windows sin warnings. Todo quedó sin commitear.
+`cargo check`/`clippy` para Windows sin warnings. Todo está commiteado y
+pusheado a `origin/main` (commit `9b2472a` y posteriores).
 
 Copiar y pegar:
 
@@ -1122,8 +1162,12 @@ preview de UI, la limpieza del token del remoto, `public/` trackeado, el fix
 del hotkey de overlay, el fallback seguro fuera de `$XDG_RUNTIME_DIR`, la
 recuperación de mutexes envenenados, las stats en vivo, el bloqueo de
 controles en Windows preview, el auto-attach al escanear y al iniciar un juego,
-y el smoke test de la capa están completos y sin commitear. El job `layer-smoke` del CI quedó como
-advisory hasta verlo verde en el runner (Xvfb + lavapipe). La detección de
+y el smoke test de la capa están completos, commiteados y pusheados a
+`origin/main`. El job `layer-smoke` del CI es obligatorio y está
+verde en el runner (Xvfb + lavapipe, con el ICD `lvp_icd.json` de Ubuntu 24.04).
+El job de Windows compila el NSIS nativo, lo instala y captura la UI real; la
+captura confirma `VULKAN FSR LAYER — NOT AVAILABLE` y `Windows DXGI is not
+implemented`. La detección de
 juegos ahora compara componentes de ruta, clasifica Proton por prefix, filtra
 los helpers del prefix y descarta los hilos (TIDs) que `sysinfo` lista como
 procesos. La capa ahora también se compila e instala en 32-bit
@@ -1152,19 +1196,20 @@ como procesos y el attach usaba el TID, así que la capa nunca activaba (la UI
 decía "attached" sin upscale ni stats). Ahora `scan_games`, `list_processes` y
 `attach_to_game` filtran los hilos, y el auto-attach quedó verificado de punta a
 punta con `vkcube` (control file con el PID real y stats de upscale reales).
-El instalador NSIS real ya se generó y verificó localmente por cross-build
-(§44: PE32 Unicode, payload x86-64, instalación silenciosa probada bajo Wine con
-WebView2 `skip`). Queda la confirmación visual de "NOT AVAILABLE" en un Windows
-real (o CI) y, si se quiere, firmar el instalador.
+El instalador NSIS real se generó localmente por cross-build (§44) y además lo
+genera, instala y ejecuta el CI en `windows-latest` (§45). La confirmación
+visual de "NOT AVAILABLE" ya está hecha en Windows real vía CI. Lo único
+opcional pendiente es firmar el instalador si se distribuye (configurar
+`sign_command` con un certificado).
 El PAT clásico (`ghp_`) que estaba en `.git/config` ya fue revocado con la API
 de revocación de credenciales (`POST /credentials/revoke`, HTTP 202) y
 verificado: el token devuelve 401. Ya no está en el repo local, el remoto no lo
 tiene, `~/.git-credentials` está vacío y git autentica con el helper de `gh`
 (keyring).
 Las ramas cfg no-Linux ya pasan `cargo check` y `cargo clippy -D warnings` para
-`x86_64-pc-windows-gnu`, y el NSIS real se generó por cross-build (§44). Falta
-solo confirmar visualmente en Windows que la UI muestra "NOT AVAILABLE" (y
-firmar el instalador si se distribuye).
+`x86_64-pc-windows-gnu`. El NSIS real se generó por cross-build (§44) y el CI
+de Windows lo genera, instala y captura la UI con "NOT AVAILABLE" (§45). El job
+`layer-smoke` es obligatorio y verde. Queda opcional firmar el instalador.
 La capa instalada en ~/.local/share/vulkan/implicit_layer.d/ ya se actualizó a
 los binarios nuevos y se verificó en 64-bit y 32-bit con la copia instalada
 (upscale real). Si reconstruís la capa, reinstalala desde la app. No toques
